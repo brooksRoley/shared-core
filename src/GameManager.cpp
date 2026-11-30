@@ -103,6 +103,22 @@ void GameManager::TickSimulation(float deltaTime) {
     }
 }
 
+int GameManager::AdvanceSimulation(float frameSeconds) {
+    if (!(frameSeconds > 0.0f)) return 0; // also rejects NaN
+    pendingSeconds += frameSeconds;
+    if (pendingSeconds > kMaxPendingSeconds) pendingSeconds = kMaxPendingSeconds;
+    // The epsilon absorbs float error so 60 frames of 1/60 s owe exactly 30 steps.
+    const double eps = 1e-6;
+    int steps = 0;
+    while (pendingSeconds + eps >= kStepSeconds) {
+        pendingSeconds -= kStepSeconds;
+        TickSimulation(kStepSeconds);
+        ++steps;
+    }
+    if (pendingSeconds < 0.0) pendingSeconds = 0.0;
+    return steps;
+}
+
 std::string GameManager::GetGameStateJSON() {
     std::string json = "{ \"players\": [";
     bool first = true;
