@@ -27,8 +27,20 @@ public:
     const Court& GetCourt() const { return court; }
     void SetPlayerPlay(int playerId, int actionTypeInt, float targetX, float targetY);
     void TickSimulation(float deltaTime);
+
+    // Fixed-timestep driver for a render loop. Adds frameSeconds to a pending
+    // counter and runs TickSimulation(kStepSeconds) once per whole step owed,
+    // carrying the remainder to the next call, so the same game time gives the
+    // same result at any frame rate. Pending time is capped at
+    // kMaxPendingSeconds (a backgrounded tab must not owe thousands of steps);
+    // the excess is dropped. Returns the number of steps run.
+    static constexpr float kStepSeconds = 1.0f / 30.0f;
+    static constexpr float kMaxPendingSeconds = 0.25f;
+    int AdvanceSimulation(float frameSeconds);
     std::string GetGameStateJSON();
     void StartRound();
+    // Seed the court RNG (non-zero = deterministic; call before StartRound, whose opening tip draws from it).
+    void SetSeed(uint32_t seed) { court.Reseed(seed); }
     void LoadRosterJSON(std::string jsonData);
     void SetPlayerCoordinates(int playerId, float offX, float offY, float defX, float defY);
     void RemovePlayer(int playerId);
@@ -64,6 +76,7 @@ private:
     std::vector<AwayUnitDef> pendingAwayTeam;
     SynergyEngine synergyEngine;
     Court court;
+    double pendingSeconds = 0.0;
 
     std::vector<std::shared_ptr<PlayerEntity>> GetActiveFloorPlayers();
     void SpawnBotOpponents();

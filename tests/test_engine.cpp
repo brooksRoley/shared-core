@@ -267,6 +267,58 @@ void TestStealRateNotFrameRateDependent() {
     std::cout << "PASSED\n\n";
 }
 
+static void SetUpTwoOnTwo(GameManager& g) {
+    g.SpawnPlayer(1, "Home PG", 80.0f, 85.0f);
+    g.SpawnPlayer(2, "Home SG", 75.0f, 90.0f);
+    g.SpawnPlayer(3, "Home SF", 70.0f, 75.0f);
+    for (int i = 1; i <= 3; i++) g.SetPlayerCoordinates(i, float(i % 3), float(i / 3), float(i % 3), float(i / 3));
+    g.SetSeed(42); // before StartRound: the opening tip draws from the RNG
+    g.StartRound();
+}
+
+// Fixed timestep: the same game time gives the same state at any frame size.
+void TestAdvanceSimulationFrameSizeInvariant() {
+    std::cout << "--- Test: AdvanceSimulation Is Frame-Size Invariant ---\n";
+
+    // Two game-seconds, cut into frames of different sizes (all divide 2 s).
+    const float frameSizes[] = {1.0f / 60.0f, 1.0f / 30.0f, 1.0f / 15.0f, 0.1f, 0.2f};
+    std::string reference;
+    for (float frame : frameSizes) {
+        GameManager g;
+        SetUpTwoOnTwo(g);
+        int steps = 0;
+        int frames = static_cast<int>(2.0f / frame + 0.5f);
+        for (int i = 0; i < frames; i++) steps += g.AdvanceSimulation(frame);
+        assert(steps == 60 && "2 s must be exactly 60 steps of 1/30 s at any frame size");
+        std::string state = g.GetGameStateJSON();
+        if (reference.empty()) reference = state;
+        assert(state == reference && "state diverged between frame sizes");
+    }
+
+    // Matches stepping the fixed step by hand.
+    GameManager manual;
+    SetUpTwoOnTwo(manual);
+    for (int i = 0; i < 60; i++) manual.TickSimulation(GameManager::kStepSeconds);
+    assert(manual.GetGameStateJSON() == reference && "differs from hand-stepped fixed ticks");
+    std::cout << "PASSED\n\n";
+}
+
+// A frame that arrives after a long stall (backgrounded tab) is capped.
+void TestAdvanceSimulationCapsPending() {
+    std::cout << "--- Test: AdvanceSimulation Caps Pending Time ---\n";
+    GameManager g;
+    SetUpTwoOnTwo(g);
+    int steps = g.AdvanceSimulation(30.0f); // 30 s stall
+    int maxSteps = static_cast<int>(GameManager::kMaxPendingSeconds / GameManager::kStepSeconds + 0.5f);
+    assert(steps == maxSteps && "stall must run at most the capped number of steps");
+    assert(g.AdvanceSimulation(0.0f) == 0 && "zero frame runs nothing");
+    assert(g.AdvanceSimulation(-1.0f) == 0 && "negative frame runs nothing");
+    // The cap leaves a half step pending (0.25 s = 7.5 steps), which carries over.
+    assert(g.AdvanceSimulation(0.5f * GameManager::kStepSeconds) == 1 && "remainder carries into the next frame");
+    assert(g.AdvanceSimulation(0.5f * GameManager::kStepSeconds) == 0 && "half a step owes nothing yet");
+    std::cout << "PASSED\n\n";
+}
+
 // F5: shot zone tiers — paint > midrange > three, all in (0, 1]
 void TestShotZoneTiers() {
     std::cout << "--- Test: Shot Zone Tiers (F5) ---\n";
@@ -509,6 +561,8 @@ int main() {
 
     // F16: steal rate frame-rate independence
     TestStealRateNotFrameRateDependent();
+    TestAdvanceSimulationFrameSizeInvariant();
+    TestAdvanceSimulationCapsPending();
 
     // F5: shot zone tiers
     TestShotZoneTiers();
