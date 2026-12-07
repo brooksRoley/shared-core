@@ -136,8 +136,7 @@ void Court::InitPossession() {
     // Jump ball: a coin flip decides the opening possession (the home team
     // used to always get it, a free ~10-point win-rate edge). The ball goes
     // to the winning side's best shooter.
-    std::uniform_real_distribution<float> tip(0.0f, 1.0f);
-    auto& side = (awayTeam.empty() || tip(rng) < 0.5f) ? homeTeam : awayTeam;
+    auto& side = (awayTeam.empty() || rng.NextFloat01() < 0.5f) ? homeTeam : awayTeam;
     auto best = std::max_element(side.begin(), side.end(),
         [](const auto& a, const auto& b) {
             return a->stats.shooting < b->stats.shooting;
@@ -220,20 +219,17 @@ void Court::AttemptShot(std::shared_ptr<PlayerEntity>& shooter, bool isHomeTeam)
         float benchHeroProb = (missingStars >= 2) ? 0.30f
                             : (missingStars == 1) ? 0.15f
                                                   : 0.05f;
-        std::uniform_real_distribution<float> heroGate(0.0f, 1.0f);
-        if (heroGate(rng) < benchHeroProb) {
+        if (rng.NextFloat01() < benchHeroProb) {
             float m   = shooter->ppgMean   > 0.0f ? shooter->ppgMean   : 10.0f;
             float sd  = shooter->ppgStddev > 0.0f ? shooter->ppgStddev : 5.0f;
-            std::normal_distribution<float> ppgDist(m, sd);
-            float sample     = std::max(0.0f, ppgDist(rng));
+            float sample     = std::max(0.0f, rng.Normal(m, sd));
             float heroFactor = std::clamp(1.4f * (sample / m), 1.0f, 2.5f);
             prob *= heroFactor;
         }
     }
     prob = std::clamp(prob, 0.0f, 1.0f);
 
-    std::uniform_real_distribution<float> roll(0.0f, 1.0f);
-    bool made = roll(rng) < prob;
+    bool made = rng.NextFloat01() < prob;
 
     // The shot is decided now and resolved when the ball reaches the rim
     // (UpdateShotFlight): the ball travels a real arc, and the points land
@@ -337,7 +333,6 @@ void Court::StepPlay(float dt) {
     auto& opponents = isHomeCarrier ? awayTeam : homeTeam;
     Vector2D targetHoop = isHomeCarrier ? AWAY_HOOP : HOME_HOOP;
 
-    std::uniform_real_distribution<float> roll(0.0f, 1.0f);
 
     // ── Steal check (cooldown-based, frame-rate independent) ─────────────────
     stealCooldown -= dt;
@@ -348,7 +343,7 @@ void Court::StepPlay(float dt) {
             if (dist < 40.0f) {
                 float stealChance = (def->stats.defense / 100.0f) * 0.12f;
                 float proximityBonus = ((40.0f - dist) / 40.0f) * 0.08f;
-                if (roll(rng) < stealChance + proximityBonus) {
+                if (rng.NextFloat01() < stealChance + proximityBonus) {
                     ball.possessorId = def->id;
                     stealCooldown = 2.0f;
                     return;
@@ -369,7 +364,7 @@ void Court::StepPlay(float dt) {
             // [0,100]. Lower than when passes were instant: a pass now spends
             // real time in the air.
             float passProbability = (carrier->stats.playmaking / 100.0f) * 0.45f;
-            if (openness > PASS_OPEN && roll(rng) < passProbability * dt) {
+            if (openness > PASS_OPEN && rng.NextFloat01() < passProbability * dt) {
                 // The pass travels (UpdatePassFlight) instead of teleporting.
                 Vector2D from{carrier->pos.x, carrier->pos.y};
                 pass = PassFlight{tm->id, carrier->id, isHomeCarrier, 0.0f,
@@ -396,7 +391,7 @@ void Court::StepPlay(float dt) {
     // Open catch-and-shoot three: spacing pays off when nobody closes out
     if (carrierDist > THREE_LINE && carrierDist < THREE_MAX &&
         (!nearestDef || carrier->pos.DistanceTo(nearestDef->pos) > THREE_OPEN) &&
-        roll(rng) < (carrier->stats.shooting / 100.0f) * 5.0f * dt) {
+        rng.NextFloat01() < (carrier->stats.shooting / 100.0f) * 5.0f * dt) {
         AttemptShot(carrier, isHomeCarrier);
         return;
     }
@@ -508,8 +503,7 @@ void Court::UpdateShotFlight(float dt) {
     } else {
         // Miss: off the rim on a short carom toward a contestable spot, sized
         // to its real hang time so it lands where it was aimed.
-        std::uniform_real_distribution<float> spread(-CAROM_SPREAD, CAROM_SPREAD);
-        Vector2D land = ClampToCourt({shot.hoop.x + spread(rng), shot.hoop.y + spread(rng)});
+        Vector2D land = ClampToCourt({shot.hoop.x + rng.Range(-CAROM_SPREAD, CAROM_SPREAD), shot.hoop.y + rng.Range(-CAROM_SPREAD, CAROM_SPREAD)});
         const float g = Basketball::GRAVITY;
         float t = (CAROM_VZ + std::sqrt(CAROM_VZ * CAROM_VZ + 2.0f * g * RIM_Z)) / g;
         ball.position = {shot.hoop.x, shot.hoop.y, RIM_Z};
