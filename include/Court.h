@@ -1,7 +1,7 @@
 #pragma once
 #include <vector>
 #include <memory>
-#include <random>
+#include "PortableRng.h"
 #include <map>
 #include "PlayerEntity.h"
 #include "Basketball.h"
@@ -28,8 +28,12 @@ public:
     int missingStars = 0;   // count of drafter's star cards flagged OUT (supplied externally)
 
     void AddPlayer(std::shared_ptr<PlayerEntity> p, bool isHome);
+    // Reset everything a fight changes, so the next one starts like the first
+    // on a new Court. Any new per-fight member must be reset here. Kept on
+    // purpose: the RNG stream (Reseed it), the home-court bonus and the series
+    // context, which are settings the caller owns.
     void Clear();
-    void Reseed(uint32_t seed) { if (seed == 0) { rng.seed(std::random_device{}()); } else { rng.seed(seed); } }
+    void Reseed(uint32_t seed) { rng.Seed(seed); }
     void InitPossession(); // Give ball to home player with highest shooting
     void UpdateSimulationStep(float dt);
 
@@ -39,7 +43,7 @@ public:
 private:
     std::vector<std::shared_ptr<PlayerEntity>> homeTeam;
     std::vector<std::shared_ptr<PlayerEntity>> awayTeam;
-    std::mt19937 rng{std::random_device{}()};
+    PortableRng rng;
     float stealCooldown = 0.0f;
     float passCooldown  = 0.0f;   // catch-and-go: no pass right after a catch
     std::map<int, size_t> spotOf;  // player id -> offensive spot slot (0-4)

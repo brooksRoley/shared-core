@@ -25,6 +25,18 @@ static const float EDGE         = 10.0f;
 // threes are taken out to THREE_MAX when no defender is within THREE_OPEN.
 static const float THREE_LINE   = 200.0f;
 static const float THREE_MAX    = 250.0f;
+// Spot role: the corner three is shorter, as in the NBA (22 ft in the corner
+// vs 23.75 ft above the break). Within CORNER_DEPTH of the hoop along the
+// court's length the line sits at CORNER_THREE, so a shooter placed in the
+// corner takes a closer, likelier three for the same three points.
+static const float CORNER_DEPTH = 110.0f;
+static const float CORNER_THREE = 185.0f;
+// The corner defender sags into help, so a corner catch needs less room to
+// let it fly than one above the break (THREE_OPEN).
+static const float CORNER_OPEN  = 30.0f;
+// Catch-and-shoot: an open catch beyond the line is let fly at once with
+// probability shooting/100 * CATCH_SHOOT, before the receiver puts it down.
+static const float CATCH_SHOOT  = 0.6f;
 static const float THREE_OPEN   = 50.0f;
 // Release height of a shot (the client lifts the ball 3px per z)
 static const float ARC_Z0       = 5.0f;
@@ -56,16 +68,24 @@ static const float CARRIER_CONTACT  = 26.0f;
 // A loose ball on the floor rolls to a stop instead of halting dead.
 static const float ROLL_DAMPING     = 3.0f;    // 1/s
 
+// True when a shot from `pos` at `hoop` is worth three: past the arc, or past
+// the shorter corner line.
+static bool InCorner(Vector2D pos, Vector2D hoop) { return std::fabs(pos.x - hoop.x) < CORNER_DEPTH; }
+static bool IsThree(Vector2D pos, Vector2D hoop) {
+    return pos.DistanceTo(hoop) > (InCorner(pos, hoop) ? CORNER_THREE : THREE_LINE);
+}
+
 static Vector2D ClampToCourt(Vector2D v) {
     return {std::clamp(v.x, EDGE, COURT_W - EDGE), std::clamp(v.y, EDGE, COURT_H - EDGE)};
 }
 
 // Five floor spots, as {distance out from the attacked hoop's baseline side,
-// y}: two corners, two wings, top of the key — all just outside THREE_LINE.
+// y}: two corners (just outside CORNER_THREE), two wings and the top of the
+// key (just outside THREE_LINE).
 // Mirrored for the team attacking the left hoop.
 static Vector2D OffensiveSpot(size_t slot, bool attackRight) {
     static const Vector2D spots[5] = {
-        {95.0f, 20.0f}, {185.0f, 95.0f}, {215.0f, 200.0f}, {185.0f, 305.0f}, {95.0f, 380.0f},
+        {80.0f, 30.0f}, {185.0f, 95.0f}, {215.0f, 200.0f}, {185.0f, 305.0f}, {80.0f, 370.0f},
     };
     const Vector2D& s = spots[slot % 5];
     return {attackRight ? AWAY_HOOP.x - s.x : HOME_HOOP.x + s.x, s.y};
@@ -96,7 +116,8 @@ void Court::Clear() {
     spotOf.clear();
     shot = ShotFlight{};
     pass = PassFlight{};
-    passCooldown = 0.0f;
+    passCooldown  = 0.0f;
+    stealCooldown = 0.0f;
 }
 
 void Court::AssignSpots() {
@@ -136,8 +157,7 @@ void Court::InitPossession() {
     // Jump ball: a coin flip decides the opening possession (the home team
     // used to always get it, a free ~10-point win-rate edge). The ball goes
     // to the winning side's best shooter.
-    std::uniform_real_distribution<float> tip(0.0f, 1.0f);
-    auto& side = (awayTeam.empty() || tip(rng) < 0.5f) ? homeTeam : awayTeam;
+    auto& side = (awayTeam.empty() || rng.NextFloat01() < 0.5f) ? homeTeam : awayTeam;
     auto best = std::max_element(side.begin(), side.end(),
         [](const auto& a, const auto& b) {
             return a->stats.shooting < b->stats.shooting;
@@ -205,9 +225,7 @@ void Court::AttemptShot(std::shared_ptr<PlayerEntity>& shooter, bool isHomeTeam)
         prob = (shooter->stats.shooting / 100.0f) * 0.5f;
     }
 
-    // 3-pointer if shot is taken from beyond 200px of the hoop (~24 ft)
-    float distToHoop = shooter->pos.DistanceTo(targetHoop);
-    int   points     = distToHoop > THREE_LINE ? 3 : 2;
+    int points = IsThree(shooter->pos, targetHoop) ? 3 : 2;
 
     // ── Series-state team multiplier (Finding #17) ──────────────────────────
     if (seriesTeam == (isHomeTeam ? 0 : 1)) {
@@ -220,20 +238,17 @@ void Court::AttemptShot(std::shared_ptr<PlayerEntity>& shooter, bool isHomeTeam)
         float benchHeroProb = (missingStars >= 2) ? 0.30f
                             : (missingStars == 1) ? 0.15f
                                                   : 0.05f;
-        std::uniform_real_distribution<float> heroGate(0.0f, 1.0f);
-        if (heroGate(rng) < benchHeroProb) {
+        if (rng.NextFloat01() < benchHeroProb) {
             float m   = shooter->ppgMean   > 0.0f ? shooter->ppgMean   : 10.0f;
             float sd  = shooter->ppgStddev > 0.0f ? shooter->ppgStddev : 5.0f;
-            std::normal_distribution<float> ppgDist(m, sd);
-            float sample     = std::max(0.0f, ppgDist(rng));
+            float sample     = std::max(0.0f, rng.Normal(m, sd));
             float heroFactor = std::clamp(1.4f * (sample / m), 1.0f, 2.5f);
             prob *= heroFactor;
         }
     }
     prob = std::clamp(prob, 0.0f, 1.0f);
 
-    std::uniform_real_distribution<float> roll(0.0f, 1.0f);
-    bool made = roll(rng) < prob;
+    bool made = rng.NextFloat01() < prob;
 
     // The shot is decided now and resolved when the ball reaches the rim
     // (UpdateShotFlight): the ball travels a real arc, and the points land
@@ -337,7 +352,6 @@ void Court::StepPlay(float dt) {
     auto& opponents = isHomeCarrier ? awayTeam : homeTeam;
     Vector2D targetHoop = isHomeCarrier ? AWAY_HOOP : HOME_HOOP;
 
-    std::uniform_real_distribution<float> roll(0.0f, 1.0f);
 
     // ── Steal check (cooldown-based, frame-rate independent) ─────────────────
     stealCooldown -= dt;
@@ -348,7 +362,7 @@ void Court::StepPlay(float dt) {
             if (dist < 40.0f) {
                 float stealChance = (def->stats.defense / 100.0f) * 0.12f;
                 float proximityBonus = ((40.0f - dist) / 40.0f) * 0.08f;
-                if (roll(rng) < stealChance + proximityBonus) {
+                if (rng.NextFloat01() < stealChance + proximityBonus) {
                     ball.possessorId = def->id;
                     stealCooldown = 2.0f;
                     return;
@@ -361,26 +375,38 @@ void Court::StepPlay(float dt) {
     auto nearestDef = FindNearestDefender(carrier, isHomeCarrier);
     passCooldown -= dt;
     if (passCooldown <= 0.0f && nearestDef && carrier->pos.DistanceTo(nearestDef->pos) < 60.0f) {
+        // Find the most open teammate. The chance to pass grows with how many
+        // are open (each open man is a passing option, the same total rate as
+        // rolling once per open man), and the ball goes to the most open one.
+        // It used to go to the first open man in roster order: the order
+        // players were spawned in decided who got the ball, which nobody can
+        // see on the court.
+        std::shared_ptr<PlayerEntity> target;
+        float bestOpen = PASS_OPEN;
+        int   openCount = 0;
         for (auto& tm : team) {
             if (tm->id == carrier->id) continue;
             auto tmDef = FindNearestDefender(tm, isHomeCarrier);
             float openness = tmDef ? tm->pos.DistanceTo(tmDef->pos) : 200.0f;
-            // playmaking=50 (default) yields 0.225; scales linearly 0.0–0.45 over
-            // [0,100]. Lower than when passes were instant: a pass now spends
-            // real time in the air.
-            float passProbability = (carrier->stats.playmaking / 100.0f) * 0.45f;
-            if (openness > PASS_OPEN && roll(rng) < passProbability * dt) {
-                // The pass travels (UpdatePassFlight) instead of teleporting.
-                Vector2D from{carrier->pos.x, carrier->pos.y};
-                pass = PassFlight{tm->id, carrier->id, isHomeCarrier, 0.0f,
-                                  std::max(PASS_MIN_TIME, from.DistanceTo(tm->pos) / PASS_SPEED), from};
-                ball.isPossessed = false;
-                ball.possessorId = -1;
-                ball.flight      = Basketball::Flight::PASS;
-                ball.position    = {from.x, from.y, 0.0f};
-                ball.velocity    = {0.0f, 0.0f, 0.0f};
-                return;
-            }
+            if (openness <= PASS_OPEN) continue;
+            openCount++;
+            if (openness > bestOpen) { bestOpen = openness; target = tm; }
+        }
+        // playmaking=50 (default) yields 0.225 per open man; scales linearly
+        // 0.0–0.45 over [0,100]. Lower than when passes were instant: a pass
+        // now spends real time in the air.
+        float passProbability = (carrier->stats.playmaking / 100.0f) * 0.45f;
+        if (target && rng.NextFloat01() < passProbability * dt * static_cast<float>(openCount)) {
+            // The pass travels (UpdatePassFlight) instead of teleporting.
+            Vector2D from{carrier->pos.x, carrier->pos.y};
+            pass = PassFlight{target->id, carrier->id, isHomeCarrier, 0.0f,
+                              std::max(PASS_MIN_TIME, from.DistanceTo(target->pos) / PASS_SPEED), from};
+            ball.isPossessed = false;
+            ball.possessorId = -1;
+            ball.flight      = Basketball::Flight::PASS;
+            ball.position    = {from.x, from.y, 0.0f};
+            ball.velocity    = {0.0f, 0.0f, 0.0f};
+            return;
         }
     }
 
@@ -394,9 +420,10 @@ void Court::StepPlay(float dt) {
         return;
     }
     // Open catch-and-shoot three: spacing pays off when nobody closes out
-    if (carrierDist > THREE_LINE && carrierDist < THREE_MAX &&
-        (!nearestDef || carrier->pos.DistanceTo(nearestDef->pos) > THREE_OPEN) &&
-        roll(rng) < (carrier->stats.shooting / 100.0f) * 5.0f * dt) {
+    if (IsThree(carrier->pos, targetHoop) && carrierDist < THREE_MAX &&
+        (!nearestDef || carrier->pos.DistanceTo(nearestDef->pos) >
+                            (InCorner(carrier->pos, targetHoop) ? CORNER_OPEN : THREE_OPEN)) &&
+        rng.NextFloat01() < (carrier->stats.shooting / 100.0f) * 5.0f * dt) {
         AttemptShot(carrier, isHomeCarrier);
         return;
     }
@@ -508,8 +535,7 @@ void Court::UpdateShotFlight(float dt) {
     } else {
         // Miss: off the rim on a short carom toward a contestable spot, sized
         // to its real hang time so it lands where it was aimed.
-        std::uniform_real_distribution<float> spread(-CAROM_SPREAD, CAROM_SPREAD);
-        Vector2D land = ClampToCourt({shot.hoop.x + spread(rng), shot.hoop.y + spread(rng)});
+        Vector2D land = ClampToCourt({shot.hoop.x + rng.Range(-CAROM_SPREAD, CAROM_SPREAD), shot.hoop.y + rng.Range(-CAROM_SPREAD, CAROM_SPREAD)});
         const float g = Basketball::GRAVITY;
         float t = (CAROM_VZ + std::sqrt(CAROM_VZ * CAROM_VZ + 2.0f * g * RIM_Z)) / g;
         ball.position = {shot.hoop.x, shot.hoop.y, RIM_Z};
@@ -542,6 +568,17 @@ void Court::UpdatePassFlight(float dt) {
         ball.possessorId = receiver->id;
         ball.position    = {receiver->pos.x, receiver->pos.y, 0.0f};
         passCooldown     = CATCH_AND_GO;
+        // Catch-and-shoot: spacing pays off at the moment of the catch. The
+        // corner (shorter line, defender sagging in help) is where it pays most.
+        Vector2D hoop = pass.home ? AWAY_HOOP : HOME_HOOP;
+        if (IsThree(receiver->pos, hoop)) {
+            auto def = FindNearestDefender(receiver, pass.home);
+            float room = InCorner(receiver->pos, hoop) ? CORNER_OPEN : THREE_OPEN;
+            if ((!def || receiver->pos.DistanceTo(def->pos) > room) &&
+                rng.NextFloat01() < (receiver->stats.shooting / 100.0f) * CATCH_SHOOT) {
+                AttemptShot(receiver, pass.home);
+            }
+        }
     }
 }
 

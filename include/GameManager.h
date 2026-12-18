@@ -34,12 +34,19 @@ public:
     // same result at any frame rate. Pending time is capped at
     // kMaxPendingSeconds (a backgrounded tab must not owe thousands of steps);
     // the excess is dropped. Returns the number of steps run.
+    // The web game and its server replay step at 1/60 s (roundRef.js), so a
+    // fight driven here is not the same fight as theirs.
     static constexpr float kStepSeconds = 1.0f / 30.0f;
     static constexpr float kMaxPendingSeconds = 0.25f;
     int AdvanceSimulation(float frameSeconds);
     std::string GetGameStateJSON();
+    // Start a fight with the current roster. The fight plays on copies, so
+    // the roster keeps its base stats and roster changes made during a fight
+    // apply from the next StartRound.
     void StartRound();
-    // Seed the court RNG (non-zero = deterministic; call before StartRound, whose opening tip draws from it).
+    // Seed the court's RNG before StartRound so a fight is a pure function of
+    // (engine build, seed, boards): the same inputs replay the same game.
+    // 0 means unpredictable.
     void SetSeed(uint32_t seed) { court.Reseed(seed); }
     void LoadRosterJSON(std::string jsonData);
     void SetPlayerCoordinates(int playerId, float offX, float offY, float defX, float defY);
@@ -76,8 +83,13 @@ private:
     std::vector<AwayUnitDef> pendingAwayTeam;
     SynergyEngine synergyEngine;
     Court court;
-    double pendingSeconds = 0.0;
+    double pendingSeconds = 0.0; // owed to AdvanceSimulation; StartRound clears it
 
     std::vector<std::shared_ptr<PlayerEntity>> GetActiveFloorPlayers();
+    // Put a copy of each roster player on the court as the home team, with
+    // this round's synergy buffs applied. `place` gives his opening position.
+    // Copies, because the roster outlives the fight: buffs, the home-court
+    // bonus, velocity and positions must not carry into the next one.
+    template <typename Place> void FieldHomeTeam(Place place);
     void SpawnBotOpponents();
 };

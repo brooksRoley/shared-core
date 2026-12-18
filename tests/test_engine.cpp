@@ -2,6 +2,7 @@
 #include <cassert>
 #include <string>
 #include <cmath>
+#include <cstdlib>
 #include "GameManager.h"
 #include "ShotProbability.h"
 #include "Basketball.h"
@@ -316,6 +317,9 @@ void TestAdvanceSimulationCapsPending() {
     // The cap leaves a half step pending (0.25 s = 7.5 steps), which carries over.
     assert(g.AdvanceSimulation(0.5f * GameManager::kStepSeconds) == 1 && "remainder carries into the next frame");
     assert(g.AdvanceSimulation(0.5f * GameManager::kStepSeconds) == 0 && "half a step owes nothing yet");
+    // That half step belongs to this round: a new one starts owing nothing.
+    g.StartRound();
+    assert(g.AdvanceSimulation(0.5f * GameManager::kStepSeconds) == 0 && "pending time leaked into the next round");
     std::cout << "PASSED\n\n";
 }
 
@@ -537,6 +541,87 @@ void TestBenchHeroTagsReachTheCourt() {
     std::cout << "  PASS: TestBenchHeroTagsReachTheCourt\n";
 }
 
+// ── A reused GameManager plays the same fight as a fresh one ────────────────
+
+static const char* const REPLAY_AWAY = R"([
+    {"name": "A", "x": 2, "y": 1, "stats": {"speed": 72, "shooting": 72, "defense": 62}},
+    {"name": "B", "x": 1, "y": 2, "stats": {"speed": 66, "shooting": 68, "defense": 66}},
+    {"name": "C", "x": 3, "y": 2, "role": "bench_hero", "ppg_mean": 12, "ppg_stddev": 4,
+     "stats": {"speed": 60, "shooting": 64, "defense": 72}}
+])";
+
+// A lineup that triggers franchise, depth and speed synergies
+static void SpawnReplayTeam(GameManager& gm) {
+    gm.SpawnUnit(1, "Guard", "GSW", 70, 62, 50);
+    gm.SpawnUnit(2, "Wing", "GSW", 75, 70, 60);
+    gm.SpawnUnit(3, "Forward", "LAL", 68, 60, 70);
+    gm.SpawnUnit(4, "Big", "LAL", 66, 50, 80);
+    gm.SetPlayerCoordinates(1, 0, 3, 0, 3);
+    gm.SetPlayerCoordinates(2, 4, 3, 4, 3);
+    gm.SetPlayerCoordinates(3, 1, 2, 1, 2);
+    gm.SetPlayerCoordinates(4, 2, 4, 2, 4);
+    gm.SetBenchHero(2, 12.0f, 4.0f);
+    gm.SetAwayTeamJSON(REPLAY_AWAY);
+}
+
+// Every tick's full state, so any divergence shows, not only the score
+static std::string PlaySeeded(GameManager& gm, uint32_t seed) {
+    gm.SetSeed(seed);
+    gm.StartRound();
+    std::string trace;
+    for (int i = 0; i < 1500; i++) {
+        gm.TickSimulation(0.02f);
+        trace += gm.GetGameStateJSON();
+    }
+    return trace;
+}
+
+// Exits instead of asserting, so it still checks in an NDEBUG build
+static void Require(bool ok, const char* what) {
+    if (ok) return;
+    std::cerr << "FAIL: " << what << "\n";
+    std::exit(1);
+}
+
+void TestReusedEngineMatchesFresh() {
+    GameManager respawned;  // lineup spawned again before each fight
+    GameManager kept;       // lineup spawned once, then rematches
+    SpawnReplayTeam(kept);
+    for (uint32_t seed = 1; seed <= 20; seed++) {
+        GameManager fresh;
+        SpawnReplayTeam(fresh);
+        const std::string want = PlaySeeded(fresh, seed);
+        SpawnReplayTeam(respawned);
+        Require(PlaySeeded(respawned, seed) == want, "a respawned lineup on a reused engine diverged");
+        Require(PlaySeeded(kept, seed) == want, "a kept roster on a reused engine diverged");
+    }
+    std::cout << "  PASS: TestReusedEngineMatchesFresh\n";
+}
+
+void TestFightsDoNotStackBonuses() {
+    GameManager gm;
+    SpawnReplayTeam(gm);
+    gm.SetHomeCourtBonus(3.0f, 2.0f);
+    gm.StartRound();
+    const PlayerStats first = gm.GetCourt().GetHomeTeam()[0]->stats;
+    gm.StartRound();
+    gm.StartRound();
+    const PlayerStats third = gm.GetCourt().GetHomeTeam()[0]->stats;
+    Require(first.shooting > 62.0f, "synergies should still buff the fielded unit");
+    Require(first.shooting == third.shooting && first.speed == third.speed && first.defense == third.defense,
+            "synergy or home-court bonuses stacked across rounds");
+    std::cout << "  PASS: TestFightsDoNotStackBonuses\n";
+}
+
+void TestSimulateGameRepeats() {
+    GameManager gm;
+    SpawnReplayTeam(gm);
+    const std::string first = gm.SimulateGame(42, 1800);
+    gm.SimulateGame(7, 1800);
+    Require(gm.SimulateGame(42, 1800) == first, "SimulateGame changed after another game on the same engine");
+    std::cout << "  PASS: TestSimulateGameRepeats\n";
+}
+
 int main() {
     std::cout << "=== C++ Engine Test Suite ===\n\n";
 
@@ -579,6 +664,11 @@ int main() {
     TestSevenSecondsOrLessFires();
     TestGhostBoardReplacesBots();
     TestBenchHeroTagsReachTheCourt();
+
+    // State left over between fights
+    TestReusedEngineMatchesFresh();
+    TestFightsDoNotStackBonuses();
+    TestSimulateGameRepeats();
 
     std::cout << "=== All Tests Passed ===\n";
     return 0;
