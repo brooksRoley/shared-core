@@ -29,6 +29,10 @@ public:
     void TickSimulation(float deltaTime);
     std::string GetGameStateJSON();
     void StartRound();
+    // Seed the court's RNG before StartRound so a fight is a pure function of
+    // (engine build, seed, boards): the same inputs replay the same game.
+    // 0 means unpredictable.
+    void SetSeed(uint32_t seed) { court.Reseed(seed); }
     void LoadRosterJSON(std::string jsonData);
     void SetPlayerCoordinates(int playerId, float offX, float offY, float defX, float defY);
     void RemovePlayer(int playerId);

@@ -29,6 +29,10 @@ if(EXISTS "${CMAKE_SOURCE_DIR}/tests/test_engine.cpp")
     target_link_libraries(test_runner bball_core)
 endif()
 
+if(EXISTS "${CMAKE_SOURCE_DIR}/tests/test_rng.cpp")
+    add_executable(test_rng tests/test_rng.cpp)
+endif()
+
 # ── WebAssembly target (only when compiling with Emscripten) ──────────────────
 
 if(EMSCRIPTEN)

@@ -1,7 +1,7 @@
 #pragma once
 #include <vector>
 #include <memory>
-#include <random>
+#include "PortableRng.h"
 #include <map>
 #include "PlayerEntity.h"
 #include "Basketball.h"
@@ -29,7 +29,7 @@ public:
 
     void AddPlayer(std::shared_ptr<PlayerEntity> p, bool isHome);
     void Clear();
-    void Reseed(uint32_t seed) { if (seed == 0) { rng.seed(std::random_device{}()); } else { rng.seed(seed); } }
+    void Reseed(uint32_t seed) { rng.Seed(seed); }
     void InitPossession(); // Give ball to home player with highest shooting
     void UpdateSimulationStep(float dt);
 
@@ -39,7 +39,7 @@ public:
 private:
     std::vector<std::shared_ptr<PlayerEntity>> homeTeam;
     std::vector<std::shared_ptr<PlayerEntity>> awayTeam;
-    std::mt19937 rng{std::random_device{}()};
+    PortableRng rng;
     float stealCooldown = 0.0f;
     float passCooldown  = 0.0f;   // catch-and-go: no pass right after a catch
     std::map<int, size_t> spotOf;  // player id -> offensive spot slot (0-4)
