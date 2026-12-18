@@ -116,7 +116,8 @@ void Court::Clear() {
     spotOf.clear();
     shot = ShotFlight{};
     pass = PassFlight{};
-    passCooldown = 0.0f;
+    passCooldown  = 0.0f;
+    stealCooldown = 0.0f;
 }
 
 void Court::AssignSpots() {

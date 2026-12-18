@@ -28,6 +28,10 @@ public:
     int missingStars = 0;   // count of drafter's star cards flagged OUT (supplied externally)
 
     void AddPlayer(std::shared_ptr<PlayerEntity> p, bool isHome);
+    // Reset everything a fight changes, so the next one starts like the first
+    // on a new Court. Any new per-fight member must be reset here. Kept on
+    // purpose: the RNG stream (Reseed it), the home-court bonus and the series
+    // context, which are settings the caller owns.
     void Clear();
     void Reseed(uint32_t seed) { rng.Seed(seed); }
     void InitPossession(); // Give ball to home player with highest shooting

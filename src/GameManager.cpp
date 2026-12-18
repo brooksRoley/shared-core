@@ -198,24 +198,29 @@ Vector2D GameManager::PlanningToCourt(float gridX, float gridY, float towardHoop
     return {770.0f - depth, 40.0f + gridX * 80.0f};
 }
 
-void GameManager::StartRound() {
-    court.Clear();
-
+template <typename Place>
+void GameManager::FieldHomeTeam(Place place) {
     synergyEngine.AnalyzeRoster(GetActiveFloorPlayers());
-    auto buffs = synergyEngine.GetActiveBuffs();
-
-    for (auto& [id, player] : activeRoster) {
-        for (const auto& buff : buffs) {
+    for (const auto& [id, rosterPlayer] : activeRoster) {
+        auto player = std::make_shared<PlayerEntity>(*rosterPlayer);
+        for (const auto& buff : synergyEngine.GetActiveBuffs()) {
             player->stats.speed    += buff.speedBuff;
             player->stats.shooting += buff.shootingBuff;
             player->stats.defense  += buff.defenseBuff;
             player->ClampStats();
         }
-
-        player->pos = PlanningToCourt(player->offensivePlacement.x, player->offensivePlacement.y, 0.0f);
-
+        player->velocity = {0.0f, 0.0f};
+        player->pos      = place(*player);
         court.AddPlayer(player, /*isHome=*/true);
     }
+}
+
+void GameManager::StartRound() {
+    court.Clear();
+
+    FieldHomeTeam([](const PlayerEntity& p) {
+        return PlanningToCourt(p.offensivePlacement.x, p.offensivePlacement.y, 0.0f);
+    });
 
     if (!pendingAwayTeam.empty()) {
         // Ghost board loaded via SetAwayTeamJSON: the away team opens on
@@ -311,21 +316,9 @@ std::string GameManager::SimulateGame(uint32_t seed, int ticks) {
     court.Clear();
     court.Reseed(seed);
 
-    synergyEngine.AnalyzeRoster(GetActiveFloorPlayers());
-    auto buffs = synergyEngine.GetActiveBuffs();
-
-    for (auto& [id, player] : activeRoster) {
-        for (const auto& buff : buffs) {
-            player->stats.speed    += buff.speedBuff;
-            player->stats.shooting += buff.shootingBuff;
-            player->stats.defense  += buff.defenseBuff;
-            player->ClampStats();
-        }
-        float simX = player->offensivePlacement.x * 70.0f + 40.0f;
-        float simY = player->offensivePlacement.y * 70.0f + 40.0f;
-        player->pos = {simX, simY};
-        court.AddPlayer(player, /*isHome=*/true);
-    }
+    FieldHomeTeam([](const PlayerEntity& p) {
+        return Vector2D{p.offensivePlacement.x * 70.0f + 40.0f, p.offensivePlacement.y * 70.0f + 40.0f};
+    });
 
     SpawnBotOpponents();
     court.InitPossession();
@@ -344,7 +337,7 @@ std::string GameManager::SimulateGame(uint32_t seed, int ticks) {
     // Include synergy info
     json += ", \"synergies\": [";
     bool first = true;
-    for (const auto& buff : buffs) {
+    for (const auto& buff : synergyEngine.GetActiveBuffs()) {
         if (!first) json += ", ";
         json += "{\"name\": \"" + buff.name + "\"";
         json += ", \"tier\": " + std::to_string(buff.tier);
