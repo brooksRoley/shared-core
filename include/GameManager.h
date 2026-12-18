@@ -28,6 +28,9 @@ public:
     void SetPlayerPlay(int playerId, int actionTypeInt, float targetX, float targetY);
     void TickSimulation(float deltaTime);
     std::string GetGameStateJSON();
+    // Start a fight with the current roster. The fight plays on copies, so
+    // the roster keeps its base stats and roster changes made during a fight
+    // apply from the next StartRound.
     void StartRound();
     // Seed the court's RNG before StartRound so a fight is a pure function of
     // (engine build, seed, boards): the same inputs replay the same game.
@@ -70,5 +73,10 @@ private:
     Court court;
 
     std::vector<std::shared_ptr<PlayerEntity>> GetActiveFloorPlayers();
+    // Put a copy of each roster player on the court as the home team, with
+    // this round's synergy buffs applied. `place` gives his opening position.
+    // Copies, because the roster outlives the fight: buffs, the home-court
+    // bonus, velocity and positions must not carry into the next one.
+    template <typename Place> void FieldHomeTeam(Place place);
     void SpawnBotOpponents();
 };
