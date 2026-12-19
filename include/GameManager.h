@@ -27,6 +27,18 @@ public:
     const Court& GetCourt() const { return court; }
     void SetPlayerPlay(int playerId, int actionTypeInt, float targetX, float targetY);
     void TickSimulation(float deltaTime);
+
+    // Fixed-timestep driver for a render loop. Adds frameSeconds to a pending
+    // counter and runs TickSimulation(kStepSeconds) once per whole step owed,
+    // carrying the remainder to the next call, so the same game time gives the
+    // same result at any frame rate. Pending time is capped at
+    // kMaxPendingSeconds (a backgrounded tab must not owe thousands of steps);
+    // the excess is dropped. Returns the number of steps run.
+    // The web game and its server replay step at 1/60 s (roundRef.js), so a
+    // fight driven here is not the same fight as theirs.
+    static constexpr float kStepSeconds = 1.0f / 30.0f;
+    static constexpr float kMaxPendingSeconds = 0.25f;
+    int AdvanceSimulation(float frameSeconds);
     std::string GetGameStateJSON();
     // Start a fight with the current roster. The fight plays on copies, so
     // the roster keeps its base stats and roster changes made during a fight
@@ -71,6 +83,7 @@ private:
     std::vector<AwayUnitDef> pendingAwayTeam;
     SynergyEngine synergyEngine;
     Court court;
+    double pendingSeconds = 0.0; // owed to AdvanceSimulation; StartRound clears it
 
     std::vector<std::shared_ptr<PlayerEntity>> GetActiveFloorPlayers();
     // Put a copy of each roster player on the court as the home team, with
