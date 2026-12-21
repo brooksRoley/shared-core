@@ -1,6 +1,8 @@
 #include <iostream>
 #include <cassert>
 #include <string>
+#include <vector>
+#include <utility>
 #include <cmath>
 #include <cstdlib>
 #include "GameManager.h"
@@ -622,6 +624,117 @@ void TestSimulateGameRepeats() {
     std::cout << "  PASS: TestSimulateGameRepeats\n";
 }
 
+// A full fight (the replay lineup, a fixed seed) driven by one frame-time
+// pattern. Returns the final state and counts the steps AdvanceSimulation ran.
+struct PatternRun {
+    std::string state;
+    int steps = 0;
+    int maxStepsInOneCall = 0;
+    double owedSeconds = 0.0;
+};
+
+static PatternRun DrivePattern(const std::vector<float>& frames) {
+    GameManager g;
+    SpawnReplayTeam(g);
+    g.SetSeed(7);
+    g.StartRound();
+    PatternRun run;
+    for (float frame : frames) {
+        if (frame > 0.0f) run.owedSeconds += frame;
+        const int n = g.AdvanceSimulation(frame);
+        run.steps += n;
+        if (n > run.maxStepsInOneCall) run.maxStepsInOneCall = n;
+    }
+    run.state = g.GetGameStateJSON();
+    return run;
+}
+
+static std::string HandStepped(int steps) {
+    GameManager g;
+    SpawnReplayTeam(g);
+    g.SetSeed(7);
+    g.StartRound();
+    for (int i = 0; i < steps; i++) g.TickSimulation(GameManager::kStepSeconds);
+    return g.GetGameStateJSON();
+}
+
+// The most steps one call may run: the cap divided by the step, rounded down.
+static int StepsAllowedPerCall() {
+    return static_cast<int>(GameManager::kMaxPendingSeconds / GameManager::kStepSeconds + 1e-4);
+}
+
+// Uneven frame times, as a real display produces them: the fight must land on
+// the state that stepping the same number of fixed ticks by hand gives.
+void TestAdvanceSimulationFramePatterns() {
+    std::cout << "--- Test: AdvanceSimulation Frame-Time Patterns ---\n";
+    std::vector<std::pair<const char*, std::vector<float>>> patterns;
+
+    std::vector<float> jitter; // seeded jitter between 1/240 s and 0.2 s
+    uint32_t lcg = 12345u;
+    double total = 0.0;
+    while (total < 3.0) {
+        lcg = lcg * 1664525u + 1013904223u;
+        const float f = 1.0f / 240.0f + (static_cast<float>(lcg >> 8) / 16777216.0f) * (0.2f - 1.0f / 240.0f);
+        jitter.push_back(f);
+        total += f;
+    }
+    patterns.emplace_back("seeded jitter", jitter);
+
+    std::vector<float> alternating;
+    for (int i = 0; i < 60; i++) { alternating.push_back(1.0f / 144.0f); alternating.push_back(1.0f / 20.0f); }
+    patterns.emplace_back("alternating 1/144 s and 1/20 s", alternating);
+
+    std::vector<float> stallThenSmall{0.2f};
+    for (int i = 0; i < 480; i++) stallThenSmall.push_back(1.0f / 240.0f);
+    patterns.emplace_back("one 0.2 s stall then 1/240 s frames", stallThenSmall);
+
+    std::vector<float> withZeros;
+    for (int i = 0; i < 120; i++) {
+        withZeros.push_back(1.0f / 60.0f);
+        withZeros.push_back(0.0f);
+        withZeros.push_back(-0.5f);
+    }
+    patterns.emplace_back("1/60 s frames mixed with zero and negative frames", withZeros);
+
+    int worst = 0;
+    for (const auto& [name, frames] : patterns) {
+        const PatternRun run = DrivePattern(frames);
+        const int owed = static_cast<int>(run.owedSeconds / GameManager::kStepSeconds + 1e-4);
+        Require(run.steps == owed, name);
+        Require(run.steps > 0, "pattern ran no steps");
+        Require(run.state == HandStepped(run.steps), name);
+        if (run.maxStepsInOneCall > worst) worst = run.maxStepsInOneCall;
+        std::cout << "  " << name << ": " << run.steps << " steps, at most "
+                  << run.maxStepsInOneCall << " in one call\n";
+    }
+    std::cout << "  worst case across patterns: " << worst << " steps in one call (bound "
+              << StepsAllowedPerCall() << ")\n";
+    Require(worst <= StepsAllowedPerCall(), "a frame ran more steps than the cap allows");
+    std::cout << "PASSED\n\n";
+}
+
+// Worst case for one call: a long stall runs exactly the capped number of
+// steps, and nothing a frame can add runs more.
+void TestAdvanceSimulationWorstCaseSteps() {
+    std::cout << "--- Test: AdvanceSimulation Worst-Case Steps Per Call ---\n";
+    const int bound = StepsAllowedPerCall();
+    for (float stall : {0.25f, 0.3f, 1.0f, 30.0f, 3600.0f}) {
+        GameManager g;
+        SetUpTwoOnTwo(g);
+        const int steps = g.AdvanceSimulation(stall);
+        std::cout << "  stall " << stall << " s -> " << steps << " steps\n";
+        Require(steps == bound, "a stall must run exactly the capped number of steps");
+    }
+    // A stall followed by small frames never exceeds the bound on any call.
+    GameManager g;
+    SetUpTwoOnTwo(g);
+    Require(g.AdvanceSimulation(5.0f) == bound, "stall");
+    for (int i = 0; i < 100; i++) {
+        Require(g.AdvanceSimulation(0.2f) <= bound, "a frame after a stall ran more steps than the cap allows");
+    }
+    std::cout << "PASSED\n\n";
+}
+
 int main() {
     std::cout << "=== C++ Engine Test Suite ===\n\n";
 
@@ -648,6 +761,8 @@ int main() {
     TestStealRateNotFrameRateDependent();
     TestAdvanceSimulationFrameSizeInvariant();
     TestAdvanceSimulationCapsPending();
+    TestAdvanceSimulationFramePatterns();
+    TestAdvanceSimulationWorstCaseSteps();
 
     // F5: shot zone tiers
     TestShotZoneTiers();
